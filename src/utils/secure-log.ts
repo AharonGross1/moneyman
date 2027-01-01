@@ -2,7 +2,6 @@ import { existsSync, unlinkSync, truncateSync, readFileSync } from "fs";
 import { config } from "../config.js";
 import { sendTextFile } from "../bot/notifier.js";
 import { logToPublicLog, unsafeStdout, createLogger } from "./logger.js";
-import { storages } from "../bot/storage/index.js";
 import type { TransactionStorage } from "../types.js";
 import debug from "debug";
 
@@ -25,14 +24,38 @@ export function enableDebugLoggingIfNeeded() {
   }
 }
 
-export async function sendLogFile(deleteFile: boolean) {
+export function readReportLogs(): string | undefined {
+  const telegram = config.options.notifications?.telegram;
+  const logFilePath = process.env.MONEYMAN_LOG_FILE_PATH;
+  if (
+    unsafeStdout ||
+    !telegram?.chatId ||
+    !telegram.sendLogFileToTelegram ||
+    !telegram.sendReportFileToTelegram ||
+    !logFilePath
+  ) {
+    return;
+  }
+
+  try {
+    return readFileSync(logFilePath, "utf-8");
+  } catch (error) {
+    logger("Failed to read logs for report:", error);
+  }
+}
+
+export async function sendLogFile(
+  deleteFile: boolean,
+  storages: readonly TransactionStorage[] = [],
+  logsSent = false,
+) {
   if (unsafeStdout) return;
 
   const logFilePath = process.env.MONEYMAN_LOG_FILE_PATH;
   if (!logFilePath || !existsSync(logFilePath)) return;
 
   const telegram = config.options.notifications?.telegram;
-  const logStorages = (storages as TransactionStorage[]).filter(
+  const logStorages = storages.filter(
     (s): s is TransactionStorage & { sendLogs(logs: string): Promise<void> } =>
       typeof s.sendLogs === "function",
   );
@@ -48,8 +71,8 @@ export async function sendLogFile(deleteFile: boolean) {
   }
 
   try {
-    if (telegram?.sendLogFileToTelegram) {
-      logToPublicLog(`Sending log file`, logger);
+    if (telegram?.sendLogFileToTelegram && !logsSent) {
+      logToPublicLog("Sending log file", logger);
       await sendTextFile(logFilePath).catch((error) => {
         logger("Failed to send logs to Telegram:", error);
         logToPublicLog("Failed to send logs to Telegram", logger);

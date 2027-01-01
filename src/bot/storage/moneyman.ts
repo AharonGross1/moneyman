@@ -5,7 +5,6 @@ import type {
   TransactionStorage,
   SaveContext,
 } from "../../types.js";
-import { TransactionStatuses } from "israeli-bank-scrapers/lib/transactions.js";
 import { createSaveStats } from "../saveStats.js";
 import type { MoneymanConfig } from "../../config.js";
 import { runContextStore } from "../../utils/asyncContext.js";
@@ -15,7 +14,7 @@ const logger = createLogger("MoneymanDashStorage");
 const MM_PREFIX = "mm_";
 
 interface IngestionMetadata {
-  scrapedAt: string;
+  scrapedAt?: string;
   scrapedBy: string;
   accounts: number;
   added: number;
@@ -108,18 +107,14 @@ export class MoneymanDashStorage implements TransactionStorage {
     const endpoint = this.endpoint!;
     const token = this.token!;
 
-    const nonPendingTxns = txns.filter(
-      (txn) => txn.status !== TransactionStatuses.Pending,
-    );
-
-    logger(`Posting ${nonPendingTxns.length} transactions to ${endpoint}`);
+    logger(`Posting ${txns.length} transactions to ${endpoint}`);
 
     const runId = runContextStore.getStore()?.runId;
     if (!runId) {
       logger("Warning: No runId found in context");
     }
 
-    const payload = this.buildIngestionPayload(nonPendingTxns, context);
+    const payload = this.buildIngestionPayload(txns, context);
 
     // Include runId in metadata for server-side correlation
     if (runId) {
@@ -223,7 +218,7 @@ export class MoneymanDashStorage implements TransactionStorage {
 
     return {
       metadata: {
-        scrapedAt: new Date().toISOString(),
+        scrapedAt: txns[0]?.scrapedAt,
         scrapedBy: "moneyman",
         accounts: uniqueAccounts.size,
         added: txns.length,

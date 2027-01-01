@@ -1,8 +1,8 @@
+import { setTimeout } from "node:timers/promises";
 import { proxy, subscribe } from "valtio/vanilla";
 import { createLogger } from "../utils/logger.js";
-import { sleep } from "../utils/utils.js";
 import {
-  renderFullReport,
+  renderHTMLReport,
   renderRunReport,
   type RunReport,
 } from "./runReport.js";
@@ -17,6 +17,7 @@ export interface ReportTransport {
 
 export interface ReportPublisherOptions {
   transport?: ReportTransport;
+  sendReportFile?: boolean;
   intervalMs?: number;
   log?: (message: string, ...args: unknown[]) => void;
 }
@@ -33,6 +34,7 @@ export function createReportPublisher(
   initial: RunReport,
   {
     transport,
+    sendReportFile = true,
     intervalMs = 500,
     log = defaultLog,
   }: ReportPublisherOptions = {},
@@ -54,7 +56,7 @@ export function createReportPublisher(
 
   async function publishLatest() {
     while (dirty) {
-      await sleep(Math.max(0, lastRequestAt + intervalMs - Date.now()));
+      await setTimeout(Math.max(0, lastRequestAt + intervalMs - Date.now()));
       dirty = false;
       const text = renderRunReport(report);
       stats.renders++;
@@ -78,7 +80,7 @@ export function createReportPublisher(
         if (error_code === 429) {
           stats.rateLimited++;
           dirty = true;
-          await sleep((Number(parameters?.retry_after) || 1) * 1000);
+          await setTimeout((Number(parameters?.retry_after) || 1) * 1000);
         } else if (
           String(description).startsWith("Bad Request: message is not modified")
         ) {
@@ -107,24 +109,26 @@ export function createReportPublisher(
     });
   }
 
-  async function finish() {
-    if (!transport) return;
+  async function finish(logs?: string) {
+    if (!transport) return false;
     dirty = true;
     while (dirty || running) {
       kick();
       await running;
     }
 
-    try {
-      const full = renderFullReport(report);
-      if (full !== lastText) {
-        log("Report was truncated, sending status.html");
-        await transport.sendFile("status.html", full);
+    let reportSent = false;
+    if (sendReportFile) {
+      try {
+        log("Sending report.html");
+        await transport.sendFile("report.html", renderHTMLReport(report, logs));
+        reportSent = true;
+      } catch (e) {
+        log("Failed to send report.html", e);
       }
-    } catch (e) {
-      log("Failed to send the full report", e);
     }
     log(`report stats ${JSON.stringify(stats)}`);
+    return reportSent;
   }
 
   return { report, finish };

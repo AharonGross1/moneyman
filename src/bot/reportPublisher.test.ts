@@ -1,22 +1,26 @@
-import { jest } from "@jest/globals";
 import {
   createReportPublisher,
   type ReportTransport,
 } from "./reportPublisher.js";
-import { createRunReport } from "./runReport.js";
+import { createRunReport, renderHTMLReport } from "./runReport.js";
+import { mock } from "jest-mock-extended";
 
-function setup(intervalMs = 500) {
+jest.mock("./runReport.js", () => {
+  const actual =
+    jest.requireActual<typeof import("./runReport.js")>("./runReport.js");
+  return { ...actual, renderHTMLReport: jest.fn(actual.renderHTMLReport) };
+});
+
+function setup(intervalMs = 500, sendReportFile = true) {
   const log = jest.fn();
-  const transport = {
-    send: jest.fn<ReportTransport["send"]>().mockResolvedValue(7),
-    edit: jest.fn<ReportTransport["edit"]>().mockResolvedValue(undefined),
-    sendFile: jest
-      .fn<ReportTransport["sendFile"]>()
-      .mockResolvedValue(undefined),
-  };
+  const transport = mock<ReportTransport>();
+  transport.send.mockResolvedValue(7);
+  transport.edit.mockResolvedValue(undefined);
+  transport.sendFile.mockResolvedValue(undefined);
   const { report, finish } = createReportPublisher(createRunReport(), {
     transport,
     intervalMs,
+    sendReportFile,
     log,
   });
   const set = (...status: string[]) => {
@@ -28,13 +32,16 @@ function setup(intervalMs = 500) {
 const tick = (ms: number) => jest.advanceTimersByTimeAsync(ms);
 
 describe("createReportPublisher", () => {
-  beforeEach(() => jest.useFakeTimers());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.useFakeTimers();
+  });
   afterEach(() => jest.useRealTimers());
 
   it("sends the first message, then edits it on nested mutations", async () => {
     const { transport, report, set } = setup();
     set("a");
-    await tick(0);
+    await tick(1);
     expect(transport.send).toHaveBeenCalledTimes(1);
     expect(transport.send.mock.calls[0][0]).toContain("a");
 
@@ -51,7 +58,7 @@ describe("createReportPublisher", () => {
   it("throttles and coalesces updates, rendering the latest", async () => {
     const { transport, set } = setup();
     set("a");
-    await tick(0);
+    await tick(1);
     set("b");
     set("c");
     set("d");
@@ -65,7 +72,7 @@ describe("createReportPublisher", () => {
   it("skips the request when the text is unchanged", async () => {
     const { transport, set } = setup();
     set("a");
-    await tick(0);
+    await tick(1);
     set("b");
     set("a");
     await tick(500);
@@ -81,7 +88,7 @@ describe("createReportPublisher", () => {
       },
     });
     set("a");
-    await tick(0);
+    await tick(1);
     expect(log).not.toHaveBeenCalled();
     set("a");
     await tick(500);
@@ -91,7 +98,7 @@ describe("createReportPublisher", () => {
   it("waits for retry_after on 429 and then renders the latest", async () => {
     const { transport, set } = setup();
     set("a");
-    await tick(0);
+    await tick(1);
     transport.edit.mockRejectedValueOnce({
       response: { error_code: 429, parameters: { retry_after: 3 } },
     });
@@ -110,7 +117,7 @@ describe("createReportPublisher", () => {
     const { transport, set, log, finish } = setup();
     transport.send.mockRejectedValueOnce(new Error("network"));
     set("a");
-    await tick(0);
+    await tick(1);
     expect(log).toHaveBeenCalledWith(
       "Failed to publish report",
       expect.any(Error),
@@ -125,33 +132,70 @@ describe("createReportPublisher", () => {
   it("flushes the latest state at finish and logs stats once", async () => {
     const { transport, set, finish, log } = setup();
     set("a");
-    await tick(0);
+    await tick(1);
     set("b");
     const done = finish();
     await tick(500);
     await done;
     expect(transport.edit.mock.calls.at(-1)![1]).toContain("b");
-    expect(transport.sendFile).not.toHaveBeenCalled();
+    expect(transport.sendFile).toHaveBeenCalledTimes(1);
+    expect(transport.sendFile.mock.calls[0][0]).toBe("report.html");
     const statsLines = log.mock.calls.filter(([m]) =>
       String(m).startsWith("report stats"),
     );
     expect(statsLines).toHaveLength(1);
   });
 
-  it("sends status.html once, only when the message was truncated", async () => {
+  it("sends one complete report.html at finish", async () => {
     const { transport, report, finish } = setup();
     report.storages["Sheets"] = { state: "error", message: "x".repeat(1000) };
     const done = finish();
     await tick(500);
     await done;
     expect(transport.sendFile).toHaveBeenCalledTimes(1);
-    expect(transport.sendFile.mock.calls[0][0]).toBe("status.html");
+    expect(transport.sendFile.mock.calls[0][0]).toBe("report.html");
     expect(transport.sendFile.mock.calls[0][1]).toContain("x".repeat(1000));
+    expect(transport.sendFile.mock.calls[0][1]).toContain("❌ Failed");
+  });
+
+  it("includes logs only in the final HTML attachment, not the text summary", async () => {
+    const { transport, finish } = setup();
+    const done = finish("captured <log>");
+    await tick(500);
+    await done;
+
+    expect(transport.sendFile).toHaveBeenCalledTimes(1);
+    expect(transport.sendFile.mock.calls[0][1]).toContain(
+      "captured &lt;log&gt;",
+    );
+    expect(transport.send.mock.calls[0][0]).not.toContain("captured");
+    expect(transport.edit).not.toHaveBeenCalled();
   });
 
   it("does nothing without a transport", async () => {
     const { report, finish } = createReportPublisher(createRunReport());
     report.scrape.status = ["a"];
-    await expect(finish()).resolves.toBeUndefined();
+    await expect(finish()).resolves.toBe(false);
+    expect(renderHTMLReport).not.toHaveBeenCalled();
+  });
+
+  it("skips HTML rendering and sending but preserves status updates and stats when disabled", async () => {
+    const { transport, set, finish, log } = setup(500, false);
+    set("Scraping");
+    await tick(1);
+    set("Done");
+    const done = finish("invented log");
+    await tick(500);
+    await expect(done).resolves.toBe(false);
+
+    expect(transport.send.mock.calls[0][0]).toContain("Scraping");
+    expect(transport.edit.mock.calls.at(-1)![1]).toContain("Done");
+    expect(renderHTMLReport).not.toHaveBeenCalled();
+    expect(transport.sendFile).not.toHaveBeenCalled();
+    expect(
+      log.mock.calls.filter(([message]) =>
+        String(message).startsWith("report stats"),
+      ),
+    ).toHaveLength(1);
   });
 });

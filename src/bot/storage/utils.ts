@@ -1,7 +1,15 @@
 import { formatISO, parseISO, roundToNearestMinutes } from "date-fns";
 import type { CompanyTypes } from "israeli-bank-scrapers";
-import type { Transaction } from "israeli-bank-scrapers/lib/transactions.js";
-import { createHash } from "node:crypto";
+import {
+  TransactionStatuses,
+  type Transaction,
+} from "israeli-bank-scrapers/lib/transactions.js";
+import type { TransactionRow } from "../../types.js";
+import { sha256 } from "../../utils/utils.js";
+
+export function nonPendingTransactions(txns: TransactionRow[]) {
+  return txns.filter((tx) => tx.status !== TransactionStatuses.Pending);
+}
 
 /**
  * Generates a hash for a transaction that can be used to ~uniquely identify it.
@@ -61,5 +69,5 @@ export function transactionUniqueId(
  * The result is truncated to 32 characters to fit YNAB's 36 character limit.
  */
 export function stableHash(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex").slice(0, 32);
+  return sha256(value, "hex").slice(0, 32);
 }

@@ -24,15 +24,14 @@ if (bot && telegramConfig) {
   logger(`Telegram chat ID: ${telegramConfig.chatId}`);
 
   assignDeprecationHandler((messageId, message) => {
-    if (!config.options.scraping.hiddenDeprecations?.includes(messageId)) {
-      logger(`Sending deprecation message: ${messageId}`);
-      void send(message);
-    }
+    logger(`Sending deprecation message: ${messageId}`);
+    void send(message).catch((error) =>
+      logger(`Failed to send deprecation message: ${messageId}`, error),
+    );
   });
 }
 
 export const {
-  isTelegramBotRunning,
   launchTelegramBot,
   stopTelegramBot,
   shutdownTelegramBot,
@@ -87,19 +86,40 @@ export async function sendPhoto(photoPath: string, caption: string) {
   );
 }
 
+const maxPhotosPerMediaGroup = 10;
+
 export async function sendPhotos(photos: Array<ImageWithCaption>) {
   logger(`Sending photos`, { photos });
   if (photos.length === 0 || !bot || !telegramConfig?.chatId) {
     return;
   }
-  return await bot.telegram.sendMediaGroup(
-    telegramConfig.chatId,
-    photos.map(({ photoPath, caption }) => ({
-      type: "photo",
-      caption,
-      media: { source: photoPath },
-    })),
-  );
+  for (let i = 0; i < photos.length; i += maxPhotosPerMediaGroup) {
+    const chunk = photos.slice(i, i + maxPhotosPerMediaGroup);
+    try {
+      // Telegram requires 2-10 items in a media group.
+      if (chunk.length === 1) {
+        const [{ photoPath, caption }] = chunk;
+        await sendPhoto(photoPath, caption);
+        continue;
+      }
+      await bot.telegram.sendMediaGroup(
+        telegramConfig.chatId,
+        chunk.map(({ photoPath, caption }) => ({
+          type: "photo",
+          caption,
+          media: { source: photoPath },
+          has_spoiler: true,
+        })),
+      );
+    } catch (e) {
+      // One rejected group must not skip the groups after it: delivery is
+      // best-effort per group, and the caller only sees one rejection.
+      logger(`Failed to send failure screenshots group`, {
+        photoPaths: chunk.map(({ photoPath }) => photoPath),
+        error: formatUnknownError(e),
+      });
+    }
+  }
 }
 
 export async function sendJSON(json: {}, filename: string) {
@@ -166,7 +186,7 @@ export function sendError(message: unknown, caller: string = "") {
   return send(
     `${caller}\n❌ ${String(
       message instanceof Error
-        ? `${message.message}\n${message.stack}`
+        ? `${formatUnknownError(message)}\n${message.stack}`
         : formatUnknownError(message),
     )}`.trim(),
   );

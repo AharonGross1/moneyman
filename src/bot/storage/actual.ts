@@ -1,4 +1,5 @@
 import * as actualApi from "@actual-app/api";
+import { formatISO } from "date-fns";
 import { stableHash } from "./utils.js";
 import { TransactionStatuses } from "israeli-bank-scrapers/lib/transactions.js";
 import assert from "node:assert";
@@ -30,7 +31,7 @@ export class ActualBudgetStorage implements TransactionStorage {
     txns: Array<TransactionRow>,
     onProgress: (status: string) => Promise<void>,
   ): Promise<SaveStats> {
-    await Promise.all([onProgress("Initializing"), this.init()]);
+    await onProgress("Initializing");
 
     const stats = createSaveStats(
       "ActualBudgetStorage",
@@ -38,18 +39,15 @@ export class ActualBudgetStorage implements TransactionStorage {
       txns,
     );
 
+    let saveFailed = false;
     try {
+      await this.init();
       const transactionsByActualAccountId = new Map<
         string,
         ImportTransactionEntity[]
       >();
 
       for (let tx of txns) {
-        const isPending = tx.status === TransactionStatuses.Pending;
-        if (isPending) {
-          continue;
-        }
-
         const actualAccountId = this.bankToActualAccountMap.get(tx.account);
         if (!actualAccountId) {
           stats.otherSkipped++;
@@ -74,8 +72,14 @@ export class ActualBudgetStorage implements TransactionStorage {
           onProgress,
         );
       }
+    } catch (error) {
+      saveFailed = true;
+      throw error;
     } finally {
-      await actualApi.shutdown();
+      await actualApi.shutdown().catch((error) => {
+        if (!saveFailed) throw error;
+        logger("Failed to shut down Actual Budget", error);
+      });
     }
     return stats;
   }
@@ -200,11 +204,16 @@ export class ActualBudgetStorage implements TransactionStorage {
     tx: TransactionRow,
     actualAccountId: string,
   ): ImportTransactionEntity {
+    assert(
+      tx.chargedAmount !== null,
+      "Cannot export a null charged amount to Actual Budget",
+    );
     const amount = actualApi.utils.amountToInteger(tx.chargedAmount);
 
     return {
       account: actualAccountId,
-      date: new Date(tx.date).toISOString().split("T")[0],
+      // Local date, as in transactionUniqueId: the UTC date can be a day early
+      date: formatISO(tx.date, { representation: "date" }),
       amount,
       payee_name: tx.description,
       cleared: tx.status === TransactionStatuses.Completed,

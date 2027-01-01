@@ -6,6 +6,7 @@ import { validate } from "node-cron";
 const AccountSchema = z.looseObject({
   companyId: z.string().min(1, { error: "Company ID is required" }),
   password: z.string().min(1, { error: "Password is required" }),
+  scrapeId: z.string().min(1).optional(),
 });
 
 // Storage provider schemas
@@ -112,7 +113,10 @@ export const StorageSchema = z
   .default({ localJson: { enabled: true } });
 
 // Options schemas
+export const ScraperConcurrencySchema = z.number().int().min(1).max(10);
+
 export const ScrapingOptionsSchema = z.object({
+  /** Select scrapeId labels; legacy company IDs are used only when no label matches. Empty means all. */
   accountsToScrape: z.array(z.string()).optional(),
   daysBack: z.number().min(1).max(365).default(10),
   futureMonths: z.number().min(0).max(12).default(1),
@@ -121,7 +125,8 @@ export const ScrapingOptionsSchema = z.object({
   includeRawTransaction: z.boolean().default(false),
   hiddenDeprecations: z.array(z.string()).default([]),
   puppeteerExecutablePath: z.string().optional(),
-  maxParallelScrapers: z.number().min(1).max(10).default(1),
+  headless: z.boolean().default(true),
+  maxParallelScrapers: ScraperConcurrencySchema.default(1),
   domainTracking: z.boolean().default(false),
 });
 
@@ -145,11 +150,25 @@ export const NotificationOptionsSchema = z.object({
        */
       otpTimeoutSeconds: z.number().min(30).max(600).optional().default(300),
       /**
-       * Whether to send the log file to Telegram when using secure logging (MONEYMAN_UNSAFE_STDOUT=false).
+       * Whether to send the offline HTML report to Telegram.
+       * @default true
+       */
+      sendReportFileToTelegram: z.boolean().optional().default(true),
+      /**
+       * Whether to send captured logs to Telegram when using secure logging (MONEYMAN_UNSAFE_STDOUT=false).
+       * Logs are included in the HTML report, with a standalone fallback if they cannot be included or delivered.
        * Only applies when output redirection is enabled.
        * @default true
        */
       sendLogFileToTelegram: z.boolean().optional().default(true),
+      /**
+       * Whether to send failure screenshots as native Telegram photos.
+       * Sent only for logins whose scrape failed, independently
+       * of `sendReportFileToTelegram` (screenshots are still embedded in the
+       * HTML report when that is enabled).
+       * @default false
+       */
+      sendFailureScreenshotsToTelegram: z.boolean().optional(),
       /**
        * Minimum time in milliseconds between edits of the status message.
        * Values below 250 are raised to 250 to stay within Telegram's rate limits.

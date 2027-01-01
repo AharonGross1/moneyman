@@ -8,6 +8,7 @@
     // Example:
     // {
     //   "companyId": "hapoalim",
+    //   "scrapeId": "household-bank", // Optional nonsecret label; duplicates select all matches
     //   "password": "your-password",
     //   "userCode": "your-user-code"
     // }
@@ -27,6 +28,11 @@
   },
   "options": {
     "scraping": {
+      // Select scrapeId labels; omitted or empty means all accounts.
+      // "accountsToScrape": ["household-bank"],
+      // Company IDs remain a deprecated fallback only when no configured scrapeId matches.
+      // Run without a browser window (default: true). Set false to enter bank SMS codes manually.
+      // "headless": true,
       // Number of days back to scrape transactions (default: 10)
       // "daysBack": 10,
       // Number of future months to scrape (default: 1)
@@ -56,6 +62,12 @@
       // "telegram": {
       //   "apiKey": "your-telegram-api-key",
       //   "chatId": "your-chat-id",
+      //   // Send the offline HTML report (default: true)
+      //   "sendReportFileToTelegram": true,
+      //   // Send captured logs, preferring the report with a standalone fallback (default: true)
+      //   "sendLogFileToTelegram": true,
+      //   // Send failure screenshots as Telegram photos, independently of the report (default: false)
+      //   "sendFailureScreenshotsToTelegram": false,
       //   // Enable OTP (One-Time Password) support for 2FA authentication (default: false)
       //   "enableOtp": false,
       //   // Maximum time in seconds to wait for OTP response (default: 300)

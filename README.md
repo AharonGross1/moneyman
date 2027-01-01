@@ -32,9 +32,12 @@ Since logs are public for public repos, most logs are off by default and the pro
 #### Setup
 
 1. Fork the [moneyman](https://github.com/daniel-hauser/moneyman) repo to your account
-2. Add the `MONEYMAN_CONFIG` to the [actions secrets](../../settings/secrets/actions) of the forked repo
-   - Use [`config.example.jsonc`](./config.example.jsonc) as a starting point and add configurations for your selected storage
-   - For better logging, add the [Telegram configuration](./docs/telegram-notifications.md) so moneyman can send private logs and errors
+2. Add `MONEYMAN_CONFIG` to the [actions secrets](../../settings/secrets/actions) of the forked repo, or configure a supported secret provider
+
+- Use [`config.example.jsonc`](./config.example.jsonc) as a starting point and add configurations for your selected storage
+- See [Secret providers](./docs/secret-providers.md) for Bitwarden Secrets Manager and the provider integration model
+- For better logging, add the [Telegram configuration](./docs/telegram-notifications.md) so moneyman can send private logs and errors
+
 3. Build and upload the Docker image using the "Run workflow" button in [workflows/build.yml](../../actions/workflows/build.yml)
 4. Wait for the [scrape workflow](../../actions/workflows/scrape.yml) to be triggered by GitHub
 
@@ -92,6 +95,7 @@ alive instead:
 - it runs automatically using [`options.scheduling.cron`](#other-configurations), e.g. `"0 9,21 * * *"` for 09:00 and 21:00 daily (in the `TZ` of the container)
 - it accepts `/scrape` and `/status` commands in your Telegram chat, so you can trigger a run on
   demand without waiting for the schedule
+- [provider-backed secrets](./docs/secret-providers.md#rotation-and-failure-behavior) refresh before each scrape; `/refresh_secrets` also refreshes them on demand without scraping
 - the Telegram bot stays connected between runs, so no external cron and no `docker start` is needed
 
 ```yaml
@@ -121,10 +125,13 @@ To enable debug output, set the `DEBUG` environment variable to `moneyman:*`.
 
 ### Accounts
 
-Moneyman uses a JSON configuration for all settings. You can provide configuration in two ways:
+Moneyman uses a JSON configuration for all settings. You can provide configuration in three ways:
 
-1. **`MONEYMAN_CONFIG` environment variable**: The JSON configuration as a string
-2. **`MONEYMAN_CONFIG_PATH` environment variable**: Path to a JSON or JSONC configuration file
+1. **`MONEYMAN_CONFIG_SECRET` environment variable**: A provider descriptor used to load the complete config at startup; see [Secret providers](./docs/secret-providers.md)
+2. **`MONEYMAN_CONFIG` environment variable**: The JSON configuration as a string
+3. **`MONEYMAN_CONFIG_PATH` environment variable**: Path to a JSON or JSONC configuration file
+
+The sources are listed in precedence order. Lower-priority sources remain available when `MONEYMAN_CONFIG_SECRET` is not set.
 
 The configuration file approach is recommended for Docker/Kubernetes environments and supports JSON with Comments (JSONC) for better readability.
 
@@ -138,6 +145,7 @@ A JSON array of accounts following [this](https://github.com/eshaham/israeli-ban
 ```typescript
 accounts: Array<{
   companyId: string;
+  scrapeId?: string;
   password: string;
   /**
    * And any other fields required by the specific scraper
@@ -152,6 +160,7 @@ accounts: Array<{
 | `TZ`                     | `'Asia/Jerusalem'`    | A timezone for the process - used for the formatting of the timestamp                                    |
 | `MONEYMAN_CONFIG`        |                       | The JSON configuration for the process                                                                   |
 | `MONEYMAN_CONFIG_PATH`   |                       | Path to a JSON/JSONC configuration file (used if `MONEYMAN_CONFIG` is not set)                           |
+| `MONEYMAN_CONFIG_SECRET` |                       | JSON/JSONC provider descriptor or a path to a descriptor file                                            |
 | `SEND_NEW_CONFIG_TO_TG`  | `"false"`             | Set to `"true"` to send the current configuration as `config.txt` via Telegram for debugging purposes    |
 | `MONEYMAN_LONG_RUNNING`  | `"false"`             | Set to `"true"` to keep running after the first scrape: runs on a schedule and accepts Telegram commands |
 | `MONEYMAN_UNSAFE_STDOUT` | `"false"`             | Set to `"true"` to allow sensitive data to be printed to stdout instead of a log file                    |
@@ -161,7 +170,9 @@ accounts: Array<{
 options: {
   scraping: {
     /**
-     * A comma separated list of providers to take from `accounts`. if empty, all accounts will be used
+     * Select accounts by scrapeId (all matching logins). Omitted or empty means all accounts.
+     * Legacy company IDs select all company accounts with a deprecation warning only when
+     * no scrapeId anywhere in the configuration matches that value. Unknown values select nothing.
      * @default all accounts
      */
     accountsToScrape?: string[];
@@ -195,10 +206,15 @@ options: {
      */
     puppeteerExecutablePath?: string;
     /**
+     * Run without a browser window. Set false to enter bank SMS codes manually.
+     * @default true
+     */
+    headless?: boolean;
+    /**
      * The maximum number of parallel scrapers to run
      * @default 1
      */
-    maxParallelScrapers?: number;
+    maxParallelScrapers?: number; // Integer from 1 to 10; default: 1
     /**
      * Enable tracking of all domains accessed during scraping
      * @default false
